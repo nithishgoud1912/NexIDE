@@ -2,11 +2,10 @@ const os = require("os");
 const fs = require("fs");
 const path = require("path");
 const pty = require("node-pty");
-const { Server } = require("socket.io");
+const { HOST, PORT, startBridge } = require("./cli/bridge-transport");
+const { isPrivateName, resolveProjectFile } = require("./cli/bridge-files");
 const chokidar = require("chokidar");
 
-// Port 3001 as recommended by user instructions
-const PORT = 3001;
 const MAX_FILE_SIZE = 2 * 1024 * 1024; // 2 MB
 
 const SENSITIVE_ENV_KEYS = [
@@ -26,48 +25,19 @@ const SKIP_FILES = new Set([
   "bun.lockb",
 ]);
 
-const io = new Server(PORT, {
-  cors: {
-    // Only allow connections from the Next.js dev server (localhost)
-    origin: ["http://localhost:3000", "https://nexide.onrender.com"],
-    methods: ["GET", "POST"],
-    credentials: true,
-  },
+const { io, http, pairingUrl } = startBridge(
+  process.env.NEXIDE_APP_URL || "http://localhost:3000",
+);
+http.on("error", (error) => {
+  console.error(`[NexIDE] Cannot start bridge: ${error.message}`);
+  process.exitCode = 1;
 });
-
-const crypto = require("crypto");
-const token = crypto.randomBytes(32).toString("hex");
-const tokenPath = path.join(process.cwd(), ".pty-token");
-try {
-  fs.writeFileSync(tokenPath, token, { mode: 0o600 });
-  console.log("[PTY Server] Ephemeral token generated and saved to .pty-token");
-
-  // Clean up token on exit
-  const cleanup = () => {
-    try {
-      if (fs.existsSync(tokenPath)) fs.unlinkSync(tokenPath);
-    } catch (e) {}
-    process.exit();
-  };
-  process.on("SIGINT", cleanup);
-  process.on("SIGTERM", cleanup);
-} catch (e) {
-  console.error("[PTY Server] Failed to write .pty-token:", e);
-}
-
-io.use((socket, next) => {
-  const clientToken = socket.handshake.auth?.token;
-  if (clientToken === token) {
-    next();
-  } else {
-    console.warn("[PTY Server] Connection rejected: invalid token");
-    next(new Error("unauthorized"));
-  }
+http.listen(PORT, HOST, () => {
+  console.log("Open this private pairing link to connect your local terminal:");
+  console.log(pairingUrl);
 });
 
 const typeCache = new Map();
-
-console.log("PTY Server started on port 3001");
 
 /**
  * Helper to find and read type definitions for a package
@@ -119,7 +89,7 @@ function getPackageTypes(pkgName, projectPath) {
       const result = {
         name: pkgName,
         path: `node_modules/${pkgName}/${path.basename(typesPath)}`,
-        content: fs.readFileSync(typesPath, "utf8"),
+        content: fs.readFileSync(resolveProjectFile(projectPath, typesPath), "utf8"),
       };
       typeCache.set(cacheKey, result);
       return result;
@@ -195,6 +165,7 @@ function setupProjectSync(socket, projectPath) {
   ];
 
   const shouldIgnore = (filePath) => {
+    if (isPrivateName(path.basename(filePath))) return true;
     return ignoredDirs.some(
       (dir) =>
         filePath.includes(path.sep + dir + path.sep) ||
@@ -207,14 +178,14 @@ function setupProjectSync(socket, projectPath) {
     const getAllFiles = (dir, allFiles = []) => {
       const files = fs.readdirSync(dir);
       files.forEach((file) => {
-        if (ignoredDirs.includes(file)) return;
+        if (ignoredDirs.includes(file) || isPrivateName(file)) return;
         if (SKIP_FILES.has(file)) return;
         const fullPath = path.join(dir, file);
         try {
           const stat = fs.lstatSync(fullPath);
           if (stat.isDirectory()) {
             getAllFiles(fullPath, allFiles);
-          } else if (stat.size <= MAX_FILE_SIZE) {
+          } else if (stat.isFile() && stat.size <= MAX_FILE_SIZE) {
             allFiles.push(fullPath);
           }
         } catch (e) {}
@@ -247,6 +218,7 @@ function setupProjectSync(socket, projectPath) {
   const watcher = chokidar.watch(projectPath, {
     persistent: true,
     ignoreInitial: true,
+    followSymlinks: false,
     ignored: (path) => shouldIgnore(path),
     awaitWriteFinish: {
       stabilityThreshold: 300,
@@ -257,7 +229,8 @@ function setupProjectSync(socket, projectPath) {
   watcher.on("all", (event, filePath) => {
     if (event === "unlink" || event === "unlinkDir") return; // Handle deletions if needed
     try {
-      if (fs.lstatSync(filePath).isDirectory()) return;
+      const stat = fs.lstatSync(filePath);
+      if (!stat.isFile() || stat.size > MAX_FILE_SIZE || SKIP_FILES.has(path.basename(filePath))) return;
 
       const content = fs.readFileSync(filePath, "utf8");
       const virtualPath = path
@@ -534,18 +507,7 @@ io.on("connection", (socket) => {
         return;
       }
 
-      // Path traversal protection: resolve and ensure within project
-      const fullPath = path.resolve(currentProjectPath, requestedPath);
-      const normalizedProject = path.resolve(currentProjectPath);
-
-      if (!fullPath.startsWith(normalizedProject)) {
-        const errPayload = {
-          error: "Access denied: path outside project directory",
-        };
-        if (typeof callback === "function") callback(errPayload);
-        else socket.emit("file-content-error", errPayload);
-        return;
-      }
+      const fullPath = resolveProjectFile(currentProjectPath, requestedPath);
 
       if (!fs.existsSync(fullPath)) {
         const errPayload = { error: `File not found: ${requestedPath}` };
@@ -560,7 +522,7 @@ io.on("connection", (socket) => {
       const stat = fs.lstatSync(fullPath);
       if (stat.isDirectory()) {
         // If it's a directory, list its entries
-        const entries = fs.readdirSync(fullPath).map((name) => {
+        const entries = fs.readdirSync(fullPath).filter((name) => !isPrivateName(name)).map((name) => {
           const childPath = path.join(fullPath, name);
           const childStat = fs.lstatSync(childPath);
           return { name, isDirectory: childStat.isDirectory() };

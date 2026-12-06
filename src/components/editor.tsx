@@ -530,7 +530,7 @@ export default function CodeEditor({
   const monacoRef = useRef<Monaco | null>(null);
   const isTypingRef = useRef(false);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const lastSavedContentRef = useRef<string>("");
+  const lastReportedContentRef = useRef<string>("");
 
   const {
     fontSize,
@@ -544,7 +544,8 @@ export default function CodeEditor({
 
   const themeToUse = storeTheme || themeProp;
   const saveDebounceTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const isSavingRef = useRef(false);
+  const latestOnSave = useRef(onSave);
+  latestOnSave.current = onSave;
 
   const displayValue =
     typeof initialValue === "string"
@@ -552,12 +553,13 @@ export default function CodeEditor({
       : new TextDecoder().decode(initialValue);
 
   useEffect(() => {
-    lastSavedContentRef.current = displayValue;
+    lastReportedContentRef.current = displayValue;
   }, [displayValue]);
 
   useEffect(() => {
     return () => {
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      if (saveDebounceTimerRef.current) clearTimeout(saveDebounceTimerRef.current);
     };
   }, []);
 
@@ -592,7 +594,7 @@ export default function CodeEditor({
           editor.setScrollTop(scrollTop);
         });
       }
-      lastSavedContentRef.current = displayValue;
+      lastReportedContentRef.current = displayValue;
     }
   }, [displayValue]);
 
@@ -773,14 +775,11 @@ export default function CodeEditor({
 
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, async () => {
       const val = editor.getValue();
-      if (onSave) {
-        isSavingRef.current = true;
-        try {
-          await onSave(val);
-          lastSavedContentRef.current = val;
-        } finally {
-          isSavingRef.current = false;
-        }
+      if (saveDebounceTimerRef.current) clearTimeout(saveDebounceTimerRef.current);
+      try {
+        await latestOnSave.current?.(val);
+      } catch (error) {
+        console.error("Save failed:", error);
       }
     });
 
@@ -851,7 +850,8 @@ export default function CodeEditor({
 
   const handleChange = (value: string | undefined) => {
     const newValue = value || "";
-    if (newValue !== lastSavedContentRef.current) {
+    if (newValue !== lastReportedContentRef.current) {
+      lastReportedContentRef.current = newValue;
       onChange?.(newValue);
       
       if (isAutoSave && onSave) {
@@ -859,15 +859,13 @@ export default function CodeEditor({
           clearTimeout(saveDebounceTimerRef.current);
         }
         saveDebounceTimerRef.current = setTimeout(async () => {
-          if (isSavingRef.current) return;
-          isSavingRef.current = true;
           try {
-            await onSave(newValue);
-            lastSavedContentRef.current = newValue;
+            // A newer editor value takes precedence, even if its save is still waiting.
+            if (newValue === lastReportedContentRef.current) {
+              await latestOnSave.current?.(newValue);
+            }
           } catch (e) {
             console.error("Auto-save failed:", e);
-          } finally {
-            isSavingRef.current = false;
           }
         }, autoSaveDelay);
       }

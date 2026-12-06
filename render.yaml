@@ -13,6 +13,8 @@ services:
     envVars:
       - key: DATABASE_URL
         sync: false  # Set manually in Render dashboard
+      - key: AUTH_URL
+        sync: false  # Set the deployed HTTPS origin in the Render dashboard
       - key: AUTH_SECRET
         generateValue: true  # Auto-generate a secure random value
       - key: AUTH_GITHUB_ID

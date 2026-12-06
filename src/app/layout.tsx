@@ -22,6 +22,7 @@ export const metadata: Metadata = {
 import { SessionProvider } from "next-auth/react";
 import { auth } from "@/auth";
 import { ThemeProvider } from "@/components/theme-provider";
+import { BridgePairing } from "@/components/bridge-pairing";
 import { Toaster } from "@/components/ui/sonner";
 
 export default async function RootLayout({
@@ -42,6 +43,7 @@ export default async function RootLayout({
           enableSystem
           disableTransitionOnChange
         >
+          <BridgePairing />
           <SessionProvider session={session}>{children}</SessionProvider>
           <Toaster />
         </ThemeProvider>

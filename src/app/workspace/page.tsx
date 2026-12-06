@@ -84,6 +84,7 @@ import { fetchRepoZip, transformZipToTree } from "@/lib/github-import";
 import { useSession } from "next-auth/react";
 import { downloadWebContainerAsZip } from "@/lib/download-zip";
 import { pushToGitHub } from "@/lib/github-sync";
+import { createSerialWrites } from "@/lib/serial-writes.mjs";
 import { getRepo } from "@/lib/github";
 
 export const dynamic = "force-dynamic";
@@ -838,54 +839,40 @@ function WorkspaceContent() {
     );
   }, [activeFilePath, openFiles]);
 
+  const serialWrites = useMemo(createSerialWrites, []);
   const saveFile = useCallback(
-    async (path: string, content: string | Uint8Array) => {
+    (path: string, content: string | Uint8Array) => serialWrites(path, async () => {
+      if (!instance && !rootHandle) {
+        toast.error("Save failed: no workspace is open.");
+        throw new Error("No writable workspace");
+      }
       try {
-        // 1. Save to WebContainer
+        if (rootHandle) {
+          const { saveFileLocally } = await import("@/lib/file-system");
+          await saveFileLocally(rootHandle, path, content);
+        }
         if (instance) {
           await instance.fs.writeFile(path, content);
         }
-
-        // 2. Save to local filesystem
-        let localSaveSuccess = true;
-        if (rootHandle) {
-          try {
-            const { saveFileLocally } = await import("@/lib/file-system");
-            await saveFileLocally(rootHandle, path, content);
-          } catch (e) {
-            console.error("Local save failed:", e);
-            localSaveSuccess = false;
-          }
+        if (fileContentsRef.current[path] === content) {
+          markFileSaved(path);
         }
-
-        // 3. Mark as saved ONLY after both saves succeed and content hasn't changed
-        if (localSaveSuccess) {
-          setTimeout(() => {
-            const currentContent = fileContentsRef.current[path];
-            // Only mark saved if content hasn't changed since save started
-            if (currentContent === content) {
-              markFileSaved(path);
-            }
-          }, 50);
-        }
-
-        // 4. Handle package.json changes
         if (path === "package.json" || path.endsWith("/package.json")) {
           sendCommand("npm install");
         }
       } catch (error) {
-        console.error("Save error:", error);
+        toast.error(`Could not save ${path}.`);
         throw error;
       }
-    },
-    [instance, rootHandle, markFileSaved, sendCommand],
+    }),
+    [instance, rootHandle, markFileSaved, sendCommand, serialWrites],
   );
 
   const handleSave = async () => {
     if (!activeFilePath) return;
     const file = openFiles.find((f) => f.path === activeFilePath);
     if (!file) return;
-    await saveFile(file.path, fileContentsRef.current[file.path] || "");
+    await saveFile(file.path, fileContentsRef.current[file.path] || "").catch(() => {});
   };
 
   /**
@@ -907,7 +894,7 @@ function WorkspaceContent() {
     for (const path of unsavedParams) {
       const file = openFiles.find((f) => f.path === path);
       if (file) {
-        await saveFile(path, fileContentsRef.current[path] || "");
+        await saveFile(path, fileContentsRef.current[path] || "").catch(() => {});
       }
     }
   }, [openFiles, saveFile, unsavedFiles]);
@@ -1436,10 +1423,7 @@ function WorkspaceContent() {
                                         if (!unsavedFiles.has(activeFilePath))
                                           markFileUnsaved(activeFilePath);
                                       }}
-                                      onSave={(val) => {
-                                        updateFileContent(activeFilePath, val);
-                                        saveFile(activeFilePath, val);
-                                      }}
+                                      onSave={(val) => saveFile(activeFilePath, val)}
                                     />
                                   </LocalErrorBoundary>
                                 ) : (
@@ -1524,13 +1508,7 @@ function WorkspaceContent() {
                                             secondaryActiveFilePath,
                                           );
                                       }}
-                                      onSave={(val) => {
-                                        updateFileContent(
-                                          secondaryActiveFilePath,
-                                          val,
-                                        );
-                                        saveFile(secondaryActiveFilePath, val);
-                                      }}
+                                      onSave={(val) => saveFile(secondaryActiveFilePath, val)}
                                     />
                                   </LocalErrorBoundary>
                                 ) : (
@@ -1618,11 +1596,7 @@ function WorkspaceContent() {
                                       markFileUnsaved(activeFilePath);
                                     }
                                   }}
-                                  onSave={async (content) => {
-                                    // Manual save (Ctrl+S)
-                                    updateFileContent(activeFilePath, content);
-                                    await saveFile(activeFilePath, content);
-                                  }}
+                                  onSave={(content) => saveFile(activeFilePath, content)}
                                 />
                               </LocalErrorBoundary>
                             ) : (

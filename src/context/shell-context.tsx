@@ -1,5 +1,7 @@
 "use client";
 
+import { getBrowserBridgeToken } from "@/lib/bridge-pairing";
+
 import React, {
   createContext,
   useContext,
@@ -82,10 +84,11 @@ export function ShellProvider({ children }: { children: React.ReactNode }) {
     if (localSocketRef.current) return localSocketRef.current;
 
     try {
-      const ptyUrl = process.env.NEXT_PUBLIC_PTY_URL || "http://localhost:3001";
+      const ptyUrl = process.env.NEXT_PUBLIC_PTY_URL || "http://127.0.0.1:3001";
       console.log(`[Shell] Connecting to PTY at ${ptyUrl}...`);
       const socket = io(ptyUrl, {
         transports: ["websocket"],
+        auth: { token: getBrowserBridgeToken() },
       });
       localSocketRef.current = socket;
 
@@ -585,6 +588,11 @@ export function ShellProvider({ children }: { children: React.ReactNode }) {
           setPreviewUrl(url);
           setActivePort(port);
         }
+      });
+
+      socket.off("connect_error");
+      socket.on("connect_error", () => {
+        xterm.writeln("\r\n[Local bridge] Start the bridge and open its current private pairing link.");
       });
 
       socket.on("disconnect", () => {

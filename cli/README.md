@@ -32,7 +32,7 @@ This opens [NexIDE](https://nexide.onrender.com) in your browser and connects it
 Your Browser (NexIDE)  ←→  Socket.IO (port 3001)  ←→  Local Agent  ←→  Your Filesystem
 ```
 
-The agent runs on port 3001 and the browser IDE connects to it for terminal I/O, file watching, and on-demand file reads.
+The agent listens on loopback only. Open the private local bridge pairing link printed by the agent in the browser tab you use for NexIDE. Open the fresh link after each restart. Do not share the link.
 
 ## License
 

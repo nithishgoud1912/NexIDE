@@ -171,6 +171,7 @@ Create a `.env` file in the root directory and configure the following variables
 DATABASE_URL=
 
 AUTH_SECRET=
+AUTH_URL=http://localhost:3000
 
 AUTH_GITHUB_ID=
 AUTH_GITHUB_SECRET=
@@ -185,6 +186,7 @@ GITHUB_TOKEN=
 ```bash
 npm run terminal-dev
 ```
+Open the private pairing link printed by the local bridge. Open it again after restarting the bridge. Native terminals do not run on the hosted server. For production set `AUTH_URL` to the public HTTPS origin, and configure GitHub OAuth to use that same origin.
 
 Open your browser and navigate to:
 [http://localhost:3000](http://localhost:3000)

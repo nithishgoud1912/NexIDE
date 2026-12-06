@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { io, Socket } from "socket.io-client";
+import { getBrowserBridgeToken } from "@/lib/bridge-pairing";
 import { Terminal, Activity } from "lucide-react";
 
 export function PtyStatusWidget() {
@@ -8,27 +10,39 @@ export function PtyStatusWidget() {
   const [ping, setPing] = useState<number | null>(null);
 
   useEffect(() => {
-    let mounted = true;
-    
-    const checkStatus = async () => {
-      const ptyUrl = process.env.NEXT_PUBLIC_PTY_URL || "http://localhost:3001";
-      const start = Date.now();
-      try {
-        const res = await fetch(`${ptyUrl}/socket.io/?EIO=4&transport=polling`);
-        if (mounted) {
-          setStatus(res.ok ? "online" : "offline");
-          if (res.ok) setPing(Date.now() - start);
-        }
-      } catch (e) {
-        if (mounted) setStatus("offline");
+    let socket: Socket | null = null;
+    const checkStatus = () => {
+      socket?.disconnect();
+      const token = getBrowserBridgeToken();
+      if (!token) {
+        setStatus("offline");
+        setPing(null);
+        return;
       }
+      const ptyUrl = process.env.NEXT_PUBLIC_PTY_URL || "http://127.0.0.1:3001";
+      const start = Date.now();
+      socket = io(ptyUrl, {
+        transports: ["websocket"],
+        auth: { token },
+        timeout: 2500,
+        reconnection: false,
+      });
+      socket.on("connect", () => {
+        setStatus("online");
+        setPing(Date.now() - start);
+        socket?.disconnect();
+      });
+      socket.on("connect_error", () => {
+        setStatus("offline");
+        setPing(null);
+      });
     };
 
     checkStatus();
     const interval = setInterval(checkStatus, 5000);
     return () => {
-      mounted = false;
       clearInterval(interval);
+      socket?.disconnect();
     };
   }, []);
 
@@ -45,7 +59,7 @@ export function PtyStatusWidget() {
         <div className={`w-2.5 h-2.5 rounded-full ${status === 'online' ? 'bg-green-500 shadow-[0_0_8px_rgba(34,197,94,0.6)] animate-pulse' : status === 'checking' ? 'bg-yellow-500' : 'bg-red-500'}`} />
         <div className="flex flex-col">
           <span className={`text-sm font-medium ${status === 'online' ? 'text-green-400' : status === 'checking' ? 'text-yellow-400' : 'text-red-400'}`}>
-            {status === "online" ? "Connected & Active" : status === "checking" ? "Connecting..." : "Offline (Start Server)"}
+            {status === "online" ? "Connected & Active" : status === "checking" ? "Connecting..." : "Offline (Open Pairing Link)"}
           </span>
           {status === "online" && ping !== null && (
             <span className="text-xs text-muted-foreground flex items-center gap-1 mt-1">
